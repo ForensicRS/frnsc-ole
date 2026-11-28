@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`want: None`) with both factories registered now returns `Mounted::FileSystem`, not
   `Mounted::Object`. A caller that relied on the old default (e.g. calling `.as_object().expect(..)`
   on an untargeted resolve) must now pass `want: Some(MountKind::Object)` explicitly.
+- Builds against forensic-rs 0.14: `OleFormatFactory` and `OleFileSystemFactory` report their
+  `version()`, and the tests use `core::cancel::CancellationToken` (the `bridge` module is gone).
 
 ### Fixed
 

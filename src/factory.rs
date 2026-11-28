@@ -37,6 +37,10 @@ impl OleFileSystemFactory {
 }
 
 impl FormatFactory for OleFileSystemFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         "frnsc-ole"
     }
@@ -76,6 +80,10 @@ impl OleFormatFactory {
 }
 
 impl FormatFactory for OleFormatFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         "frnsc-ole-object"
     }
@@ -195,7 +203,7 @@ mod tests {
         locator: &'a EvidenceLocator,
         limits: &'a Limits,
         spill: &'a MemorySpillStore,
-        cancellation: &'a forensic_rs::bridge::CancellationToken,
+        cancellation: &'a forensic_rs::core::cancel::CancellationToken,
     ) -> MountContext<'a> {
         MountContext::new(fs, locator, limits, 0, spill, None, cancellation)
     }
@@ -228,7 +236,7 @@ mod tests {
         let locator = EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::new()));
         let limits = Limits::default();
         let spill = MemorySpillStore::default();
-        let cancellation = forensic_rs::bridge::CancellationToken::default();
+        let cancellation = forensic_rs::core::cancel::CancellationToken::default();
         let ctx = probe_ctx(&fs, &locator, &limits, &spill, &cancellation);
 
         let factory = OleFormatFactory::new();
@@ -252,7 +260,7 @@ mod tests {
         let locator = EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::new()));
         let limits = Limits::default();
         let spill = MemorySpillStore::default();
-        let cancellation = forensic_rs::bridge::CancellationToken::default();
+        let cancellation = forensic_rs::core::cancel::CancellationToken::default();
         let ctx = probe_ctx(&fs, &locator, &limits, &spill, &cancellation);
 
         let factory = OleFormatFactory::new();
@@ -269,7 +277,7 @@ mod tests {
         let locator = EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::new()));
         let limits = Limits::default();
         let spill = MemorySpillStore::default();
-        let cancellation = forensic_rs::bridge::CancellationToken::default();
+        let cancellation = forensic_rs::core::cancel::CancellationToken::default();
         let ctx = probe_ctx(&fs, &locator, &limits, &spill, &cancellation);
 
         let factory = OleFormatFactory::new();
@@ -292,7 +300,7 @@ mod tests {
         let locator = EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::new()));
         let limits = Limits::default();
         let spill = MemorySpillStore::default();
-        let cancellation = forensic_rs::bridge::CancellationToken::default();
+        let cancellation = forensic_rs::core::cancel::CancellationToken::default();
         let ctx = probe_ctx(&fs, &locator, &limits, &spill, &cancellation);
 
         let factory = OleFormatFactory::new();
@@ -316,7 +324,7 @@ mod tests {
             ..Limits::default()
         };
         let spill = MemorySpillStore::default();
-        let cancellation = forensic_rs::bridge::CancellationToken::default();
+        let cancellation = forensic_rs::core::cancel::CancellationToken::default();
         let ctx = probe_ctx(&fs, &locator, &limits, &spill, &cancellation);
 
         let factory = OleFormatFactory::new();
@@ -339,7 +347,7 @@ mod tests {
         let locator = EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::new()));
         let limits = Limits::default();
         let spill = MemorySpillStore::default();
-        let cancellation = forensic_rs::bridge::CancellationToken::default();
+        let cancellation = forensic_rs::core::cancel::CancellationToken::default();
         let ctx = probe_ctx(&fs, &locator, &limits, &spill, &cancellation);
 
         let factory = OleFileSystemFactory::new();
@@ -359,7 +367,7 @@ mod tests {
         let locator = EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::new()));
         let limits = Limits::default();
         let spill = MemorySpillStore::default();
-        let cancellation = forensic_rs::bridge::CancellationToken::default();
+        let cancellation = forensic_rs::core::cancel::CancellationToken::default();
         let ctx = probe_ctx(&fs, &locator, &limits, &spill, &cancellation);
 
         let mut a = fs.open(FPath::new("ole_file")).unwrap();
@@ -384,7 +392,7 @@ mod tests {
     #[test]
     fn an_untargeted_resolve_prefers_the_filesystem_mount_regardless_of_registration_order() {
         let bytes = crate::ole::tests_support::minimal_ole_bytes();
-        let cancellation = forensic_rs::bridge::CancellationToken::default();
+        let cancellation = forensic_rs::core::cancel::CancellationToken::default();
 
         for reversed in [false, true] {
             let fs: Arc<dyn FileSystem> =

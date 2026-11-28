@@ -1,6 +1,6 @@
 //! [`OleFileSystem`]: exposes a parsed CFBF container as an ordinary `forensic_rs::FileSystem`
 //! -- storages are directories, streams are files -- so every generic VFS-based tool (`walk`,
-//! `glob`, the bridge's `VfsProvider`, MCP resource browsing, policy enforcement via
+//! `glob`, `capabilities::providers::VfsProvider`, MCP resource browsing, policy enforcement via
 //! `AuthorizedVirtualFileSystem`) works over an OLE document's internals with zero OLE-specific
 //! code. This is the crate's primary integration surface; [`crate::OleFile`]'s
 //! `StructuredObject` implementation is kept for the embedding relationship but is no longer the

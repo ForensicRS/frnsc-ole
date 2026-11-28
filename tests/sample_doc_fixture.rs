@@ -114,7 +114,7 @@ fn format_factory_mounts_it_as_a_structured_object() {
     let locator = EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::new()));
     let limits = Limits::default();
     let spill = MemorySpillStore::default();
-    let cancellation = forensic_rs::bridge::CancellationToken::default();
+    let cancellation = forensic_rs::core::cancel::CancellationToken::default();
     let ctx = MountContext::new(&fs, &locator, &limits, 0, &spill, None, &cancellation);
 
     let factory = OleFormatFactory::new();

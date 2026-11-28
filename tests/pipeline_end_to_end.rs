@@ -36,6 +36,10 @@ struct NestedStreamReadingAnalyzer {
 }
 
 impl Analyzer for NestedStreamReadingAnalyzer {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "nested_stream_reading"
     }
@@ -75,6 +79,10 @@ impl Analyzer for NestedStreamReadingAnalyzer {
 struct RecordCollector(Arc<Mutex<Vec<ForensicData>>>);
 
 impl TriageSink for RecordCollector {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "record_collector"
     }
