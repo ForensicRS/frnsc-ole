@@ -60,6 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A FAT sector listed more than once in the DIFAT was read once per listing, so a crafted file
   could build a FAT ~1024 times its own size (4096-byte sectors). `OleFile::parse` now refuses
   it with `invalid_format`, which keeps the FAT no larger than the file.
+- `oleps::parse` decoded a property value once per offset-table entry naming it, so K entries
+  over one N-byte value took K x N memory and time (quadratic in the stream). A section's
+  decoded values are now charged to a budget of 4x the stream length (plus 4 KiB); past it the
+  property set is refused with `too_big`, which `OleDocument` reports as a warning.
 
 - A zero-declared-size stream whose `start_sector` was left at some non-`NOSTREAM` value (as
   [MS-CFB] 2.6.1 technically permits a non-compliant writer to do, and as this crate's own

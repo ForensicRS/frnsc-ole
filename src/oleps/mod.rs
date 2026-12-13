@@ -175,6 +175,12 @@ fn parse_section(
         .and_then(|abs| parse_dictionary(data, abs, code_page).ok())
         .unwrap_or_default();
 
+    // Nothing stops two offset-table entries naming the same (or overlapping) bytes, so the
+    // decoded size of a section is not bounded by its length: K entries over one N-byte value
+    // would decode it K times. Well-formed values never overlap, so charge every decode to a
+    // budget proportional to the stream and refuse the section once it runs out.
+    let budget = data.len().saturating_mul(DECODE_BUDGET_FACTOR) + DECODE_BUDGET_SLACK;
+    let mut spent = 0usize;
     let mut properties = BTreeMap::new();
     for &(id, rel_offset) in &entries {
         if id == 0 {
@@ -190,6 +196,15 @@ fn parse_section(
         // One malformed/unreachable property must not cost the section every other property --
         // each is independently addressed, so skip and move on rather than aborting the parse.
         if let Ok(value) = read_typed_value(&mut value_reader, code_page) {
+            let consumed = value_reader.position().saturating_sub(abs);
+            spent = spent.saturating_add(consumed.saturating_add(decoded_weight(&value)));
+            if spent > budget {
+                return Err(ForensicError::too_big(
+                    "ole_property_set: decoded property values (overlapping values?)",
+                    spent as u64,
+                    budget as u64,
+                ));
+            }
             properties.insert(id, value);
         }
     }
@@ -200,6 +215,26 @@ fn parse_section(
         properties,
         dictionary,
     })
+}
+
+/// How many times its own length a section's decoded values may take. Non-overlapping values
+/// stay under 1x (plus the per-element charge of [`decoded_weight`]).
+const DECODE_BUDGET_FACTOR: usize = 4;
+/// Room for a tiny stream whose few vector elements of an undecoded type each carry a preview.
+const DECODE_BUDGET_SLACK: usize = 4096;
+
+/// What a decoded value holds beyond the bytes it consumed: one unit per vector element (a
+/// `VT_EMPTY` element consumes nothing) and each undecoded value's `raw` preview, which is
+/// copied without being consumed.
+fn decoded_weight(value: &PropertyValue) -> usize {
+    match value {
+        PropertyValue::Vector(values) => values
+            .iter()
+            .map(|v| 1 + decoded_weight(v))
+            .fold(0usize, usize::saturating_add),
+        PropertyValue::Unsupported { raw, .. } => raw.len(),
+        _ => 0,
+    }
 }
 
 fn read_code_page(data: &[u8], section_start: usize, rel_offset: u32) -> Option<CodePage> {
@@ -363,6 +398,27 @@ mod tests {
             .expect("property 2 present");
         assert_eq!(custom.name.as_deref(), Some("Custom1"));
         assert_eq!(custom.value.as_str(), Some("value"));
+    }
+
+    /// Found by fuzzing `property_set`: every offset-table entry may point at the same value,
+    /// so K entries over one N-byte string decoded K copies of it (quadratic memory and time).
+    #[test]
+    fn overlapping_property_values_are_refused_not_decoded_once_per_entry() {
+        let entries = 2_000u32;
+        let mut stream = build_stream([0x44u8; 16], &[]);
+        let section_start = stream.len() - 8;
+        let header_len = 8 + 8 * entries;
+        stream.truncate(section_start);
+        stream.extend_from_slice(&0u32.to_le_bytes()); // Size
+        stream.extend_from_slice(&entries.to_le_bytes()); // NumProperties
+        for id in 0..entries {
+            stream.extend_from_slice(&(id + 2).to_le_bytes());
+            stream.extend_from_slice(&header_len.to_le_bytes()); // all the same value
+        }
+        stream.extend_from_slice(&lpstr_bytes(&"A".repeat(4_000)));
+
+        let err = parse(&stream).unwrap_err();
+        assert!(err.to_string().contains("ole_property_set"), "{err}");
     }
 
     #[test]
