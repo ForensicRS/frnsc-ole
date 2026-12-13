@@ -17,7 +17,7 @@ pub fn build_mini_fat(data: &[u8], fat: &[u32], header: &Header) -> ForensicResu
     let Some(start) = header.first_mini_fat_sector else {
         return Ok(Vec::new());
     };
-    let bytes = read_stream_chain(data, fat, start, header.sector_size)?;
+    let bytes = read_stream_chain(data, fat, start, header.sector_size, usize::MAX)?;
     Ok(bytes
         .chunks_exact(4)
         .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
@@ -44,8 +44,9 @@ pub fn read_mini_chain(
     mini_stream: &[u8],
     mini_fat: &[u32],
     start_mini_sector: u32,
+    max_sectors: usize,
 ) -> ForensicResult<Vec<u8>> {
-    follow_chain(mini_fat, start_mini_sector, |sector_num| {
+    follow_chain(mini_fat, start_mini_sector, max_sectors, |sector_num| {
         read_mini_sector(mini_stream, sector_num, MINI_SECTOR_SIZE)
     })
 }
@@ -63,7 +64,7 @@ mod tests {
         mini_stream[0] = b'A';
         mini_stream[MINI_SECTOR_SIZE] = b'B';
 
-        let out = read_mini_chain(&mini_stream, &mini_fat, 0).unwrap();
+        let out = read_mini_chain(&mini_stream, &mini_fat, 0, usize::MAX).unwrap();
         assert_eq!(out.len(), MINI_SECTOR_SIZE * 2);
         assert_eq!(out[0], b'A');
         assert_eq!(out[MINI_SECTOR_SIZE], b'B');
@@ -73,6 +74,6 @@ mod tests {
     fn rejects_a_mini_sector_past_the_end_of_the_mini_stream() {
         let mini_fat = vec![ENDOFCHAIN];
         let mini_stream = vec![0u8; MINI_SECTOR_SIZE / 2];
-        assert!(read_mini_chain(&mini_stream, &mini_fat, 0).is_err());
+        assert!(read_mini_chain(&mini_stream, &mini_fat, 0, usize::MAX).is_err());
     }
 }

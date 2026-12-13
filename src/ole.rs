@@ -11,6 +11,7 @@ use forensic_rs::ensure_format;
 use forensic_rs::prelude::*;
 use forensic_rs::traits::vfs::VMetadata;
 
+use crate::chain::ChainLengths;
 use crate::directory::{self, DirectoryEntry, ObjectType};
 use crate::document::OleDocument;
 use crate::fat::{self, build_fat};
@@ -27,6 +28,9 @@ pub struct OleFile {
     header: Header,
     fat: Vec<u32>,
     mini_fat: Vec<u32>,
+    /// Chain length from every FAT / mini-FAT index, computed once (see [`ChainLengths`]).
+    fat_lengths: ChainLengths,
+    mini_fat_lengths: ChainLengths,
     mini_stream: Vec<u8>,
     entries: Vec<DirectoryEntry>,
     /// Every reachable stream's *and* storage's full path, keyed to its index in `entries`.
@@ -45,7 +49,9 @@ impl OleFile {
         let fat_table = build_fat(&data, &header)?;
 
         let directory_bytes = match header.first_directory_sector {
-            Some(start) => fat::read_stream_chain(&data, &fat_table, start, header.sector_size)?,
+            Some(start) => {
+                fat::read_stream_chain(&data, &fat_table, start, header.sector_size, usize::MAX)?
+            }
             None => Vec::new(),
         };
         let entries = directory::read_directory(&directory_bytes)?;
@@ -57,7 +63,13 @@ impl OleFile {
 
         let root = &entries[0];
         let mini_stream = if root.stream_size > 0 {
-            fat::read_stream_chain(&data, &fat_table, root.start_sector, header.sector_size)?
+            fat::read_stream_chain(
+                &data,
+                &fat_table,
+                root.start_sector,
+                header.sector_size,
+                usize::MAX,
+            )?
         } else {
             Vec::new()
         };
@@ -67,6 +79,8 @@ impl OleFile {
         Ok(Self {
             data,
             header,
+            fat_lengths: ChainLengths::new(&fat_table),
+            mini_fat_lengths: ChainLengths::new(&mini_fat),
             fat: fat_table,
             mini_fat,
             mini_stream,
@@ -233,17 +247,27 @@ impl OleFile {
         if declared_size == 0 {
             return Ok((Vec::new(), 0));
         }
+        // The allocation comes from the precomputed chain lengths, and only the sectors that
+        // hold the declared size are read: entries sharing one long chain must not each pay for
+        // all of it.
+        let allocated = self.stream_allocation_by_index(idx)?;
         let raw = if entry.stream_size as usize >= self.header.mini_stream_cutoff_size {
+            let unit = self.header.sector_size;
             fat::read_stream_chain(
                 &self.data,
                 &self.fat,
                 entry.start_sector,
-                self.header.sector_size,
+                unit,
+                declared_size.div_ceil(unit),
             )?
         } else {
-            minifat::read_mini_chain(&self.mini_stream, &self.mini_fat, entry.start_sector)?
+            minifat::read_mini_chain(
+                &self.mini_stream,
+                &self.mini_fat,
+                entry.start_sector,
+                declared_size.div_ceil(crate::consts::MINI_SECTOR_SIZE),
+            )?
         };
-        let allocated = raw.len() as u64;
         // The last sector in a chain is padded up to a whole sector; trim back to the
         // directory entry's own declared (exact) size rather than exposing the padding.
         let bytes = if raw.len() > declared_size {
@@ -289,10 +313,10 @@ impl OleFile {
             return Ok(0);
         }
         if entry.stream_size as usize >= self.header.mini_stream_cutoff_size {
-            let sectors = crate::chain::count_chain(&self.fat, entry.start_sector)?;
+            let sectors = self.fat_lengths.get(entry.start_sector)?;
             Ok(sectors * self.header.sector_size as u64)
         } else {
-            let sectors = crate::chain::count_chain(&self.mini_fat, entry.start_sector)?;
+            let sectors = self.mini_fat_lengths.get(entry.start_sector)?;
             Ok(sectors * crate::consts::MINI_SECTOR_SIZE as u64)
         }
     }
@@ -640,6 +664,8 @@ pub(crate) mod tests_support {
             },
             fat: Vec::new(),
             mini_fat: Vec::new(),
+            fat_lengths: ChainLengths::new(&[]),
+            mini_fat_lengths: ChainLengths::new(&[]),
             mini_stream: Vec::new(),
             entries,
             paths,
@@ -931,6 +957,8 @@ mod tests {
             header: test_header(),
             fat: Vec::new(),
             mini_fat: Vec::new(),
+            fat_lengths: ChainLengths::new(&[]),
+            mini_fat_lengths: ChainLengths::new(&[]),
             mini_stream: Vec::new(),
             entries,
             paths,

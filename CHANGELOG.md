@@ -64,6 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over one N-byte value took K x N memory and time (quadratic in the stream). A section's
   decoded values are now charged to a budget of 4x the stream length (plus 4 KiB); past it the
   property set is refused with `too_big`, which `OleDocument` reports as a warning.
+- Reading a stream walked (and copied) its whole sector chain even when the declared size
+  needed a few sectors, and `stream_allocation`/`metadata()` walked it again, so directory
+  entries sharing one long chain made a full walk cost entries x chain length (a crafted 2.5 MB
+  file took 1.3 s to read every stream, growing quadratically). Chain lengths are now computed
+  once per table at parse, and a read stops at the declared size; the same file takes 5 ms.
 
 - A zero-declared-size stream whose `start_sector` was left at some non-`NOSTREAM` value (as
   [MS-CFB] 2.6.1 technically permits a non-compliant writer to do, and as this crate's own

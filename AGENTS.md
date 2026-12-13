@@ -65,9 +65,12 @@ that content here — this file is for what's specific to `frnsc-ole`.
   `BridgeValue` / `CapabilityValue`, matching every sibling crate in this ecosystem.
 - **No bins.** `examples/` is this ecosystem's substitute for a CLI.
 - **`FileSystem::metadata()` must never materialize a stream's bytes.** It is called once per
-  entry during a directory walk; use `OleFile::stream_allocation`/`chain::count_chain` (walks
-  the FAT/mini-FAT chain to get its *length* only) rather than `read_stream`/`follow_chain`,
-  which must read every sector.
+  entry during a directory walk; use `OleFile::stream_allocation` (a lookup in the
+  `chain::ChainLengths` computed once at parse) rather than `read_stream`/`follow_chain`, which
+  must read the sectors.
+- **A stream read never walks more of its chain than its declared size needs.** Several
+  directory entries can share one long chain; `follow_chain`'s `max_units` and the precomputed
+  `ChainLengths` are what keep a walk over all of them linear instead of entries x chain.
 - **`children_of()` is O(total paths) per call — never use it in a loop.** Use
   `OleFile::children_iter()` (a lazy `BTreeMap::range` scan) for anything that visits more than
   one storage's children, or a walk becomes O(n²) on an attacker-controlled directory tree.

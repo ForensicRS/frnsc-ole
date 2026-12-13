@@ -121,14 +121,15 @@ pub fn build_fat(data: &[u8], header: &Header) -> ForensicResult<Vec<u32>> {
 }
 
 /// Reads a whole stream's bytes by following its sector chain through `fat`, starting at
-/// `start_sector`.
+/// `start_sector`, reading at most `max_sectors` sectors (`usize::MAX` for the whole chain).
 pub fn read_stream_chain(
     data: &[u8],
     fat: &[u32],
     start_sector: u32,
     sector_size: usize,
+    max_sectors: usize,
 ) -> ForensicResult<Vec<u8>> {
-    follow_chain(fat, start_sector, |sector_num| {
+    follow_chain(fat, start_sector, max_sectors, |sector_num| {
         read_sector(data, sector_num, sector_size)
     })
 }
