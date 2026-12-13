@@ -40,7 +40,8 @@ pub fn read_sector(data: &[u8], sector_num: u32, sector_size: usize) -> Forensic
 /// The DIFAT chain walk is cycle-guarded independently of [`follow_chain`] (it addresses
 /// sectors directly, not through a FAT it is itself building) and capped by the header's own
 /// declared `num_difat_sectors`, so a self-referential or over-long DIFAT chain fails with a
-/// [`ForensicError`] instead of looping forever.
+/// [`ForensicError`] instead of looping forever. A FAT sector listed twice is refused too, which
+/// keeps the FAT no larger than the file.
 pub fn build_fat(data: &[u8], header: &Header) -> ForensicResult<Vec<u32>> {
     let mut fat_sectors = Vec::new();
     for &entry in header.difat.iter() {
@@ -65,7 +66,8 @@ pub fn build_fat(data: &[u8], header: &Header) -> ForensicResult<Vec<u32>> {
                     format!("cyclic DIFAT chain at sector {current}"),
                 ));
             }
-            if visited.len() as u32 > header.num_difat_sectors + 1 {
+            // u64: `num_difat_sectors` is the header's own u32 and may be `u32::MAX`.
+            if visited.len() as u64 > u64::from(header.num_difat_sectors) + 1 {
                 return Err(ForensicError::invalid_format(
                     "ole_difat",
                     "DIFAT chain is longer than the header declares",
@@ -87,7 +89,28 @@ pub fn build_fat(data: &[u8], header: &Header) -> ForensicResult<Vec<u32>> {
         }
     }
 
-    let mut fat = Vec::with_capacity(fat_sectors.len() * (header.sector_size / 4));
+    // Each FAT sector is read once per listing, so a sector listed twice would let a DIFAT of N
+    // entries build an N-sector FAT out of one real sector (1024x the input with 4096-byte
+    // sectors). A FAT sector listed twice makes the FAT ambiguous anyway: refuse it. With every
+    // listed sector distinct and present (`read_sector` checks), the FAT is never larger than
+    // the file.
+    let mut seen = HashSet::with_capacity(fat_sectors.len());
+    for &sector_num in &fat_sectors {
+        if !seen.insert(sector_num) {
+            return Err(ForensicError::invalid_format(
+                "ole_difat",
+                format!("FAT sector {sector_num} is listed more than once in the DIFAT"),
+            ));
+        }
+    }
+    // Reserve no more than the file could hold: a listed sector past the end is only refused
+    // when it is read.
+    let mut fat = Vec::with_capacity(
+        fat_sectors
+            .len()
+            .saturating_mul(header.sector_size / 4)
+            .min(data.len() / 4),
+    );
     for &sector_num in &fat_sectors {
         let sector = read_sector(data, sector_num, header.sector_size)?;
         for chunk in sector.chunks_exact(4) {
@@ -145,6 +168,37 @@ mod tests {
         let fat = build_fat(&data, &header).unwrap();
         assert_eq!(fat.len(), 512 / 4);
         assert_eq!(fat[0], ENDOFCHAIN);
+    }
+
+    /// R6: `num_difat_sectors + 1` overflowed (a debug panic) when the header declared
+    /// `u32::MAX` DIFAT sectors.
+    #[test]
+    fn a_maximal_declared_difat_sector_count_does_not_overflow() {
+        let mut difat = [FREESECT; crate::consts::HEADER_DIFAT_ENTRIES];
+        difat[0] = 0;
+        let mut header = header_with_difat(512, difat);
+        header.first_difat_sector = Some(1);
+        header.num_difat_sectors = u32::MAX;
+
+        // sector 0: the FAT; sector 1: a DIFAT sector listing nothing, ending the chain.
+        let mut data = vec![0xFFu8; HEADER_SIZE + 512 * 2];
+        data[HEADER_SIZE + 512 + 508..].copy_from_slice(&ENDOFCHAIN.to_le_bytes());
+
+        let fat = build_fat(&data, &header).unwrap();
+        assert_eq!(fat.len(), 512 / 4);
+    }
+
+    /// R6: a FAT sector listed many times over in the DIFAT was read once per listing, so a
+    /// file of N DIFAT entries built an N-sector FAT out of one real sector (a 1024x memory
+    /// amplification with 4096-byte sectors).
+    #[test]
+    fn a_fat_sector_listed_twice_in_the_difat_is_rejected() {
+        let difat = [0u32; crate::consts::HEADER_DIFAT_ENTRIES]; // every slot names sector 0
+        let header = header_with_difat(512, difat);
+        let data = vec![0u8; HEADER_SIZE + 512];
+
+        let err = build_fat(&data, &header).unwrap_err();
+        assert!(err.to_string().contains("more than once"), "{err}");
     }
 
     #[test]

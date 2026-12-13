@@ -54,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `OleFile::parse` panicked (debug builds; found by fuzzing) on a header declaring `u32::MAX`
+  DIFAT sectors: the DIFAT chain cap `num_difat_sectors + 1` overflowed. It is now computed in
+  `u64`.
+- A FAT sector listed more than once in the DIFAT was read once per listing, so a crafted file
+  could build a FAT ~1024 times its own size (4096-byte sectors). `OleFile::parse` now refuses
+  it with `invalid_format`, which keeps the FAT no larger than the file.
+
 - A zero-declared-size stream whose `start_sector` was left at some non-`NOSTREAM` value (as
   [MS-CFB] 2.6.1 technically permits a non-compliant writer to do, and as this crate's own
   hand-built test fixtures happened to do by construction) could error out of a chain walk with
