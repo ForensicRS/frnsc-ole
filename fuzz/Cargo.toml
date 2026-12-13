@@ -1,0 +1,39 @@
+[package]
+name = "frnsc-ole-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not part of the parent package's build: `cargo +nightly fuzz run <target>` from the repo root.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+forensic-rs = "0.14"
+
+[dependencies.frnsc-ole]
+path = ".."
+
+[[bin]]
+name = "ole_file"
+path = "fuzz_targets/ole_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ole_filesystem"
+path = "fuzz_targets/ole_filesystem.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "property_set"
+path = "fuzz_targets/property_set.rs"
+test = false
+doc = false
+bench = false

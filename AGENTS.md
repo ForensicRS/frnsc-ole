@@ -126,6 +126,35 @@ mismatch is a hard `ForensicError` (this isn't the claimed format at all). A str
 inconsistency that is still forensically meaningful (e.g. a stream's declared size disagreeing
 with its allocated chain length) is recorded as a fact on the parsed type, not rejected.
 
+## Fuzzing
+
+`fuzz/` holds cargo-fuzz targets. A timeout or an out-of-memory report is a finding, like a
+crash.
+
+- `ole_file`: `OleFile::parse`, then every directory entry, every stream read to the end
+  (`read_stream_with_allocation`, `stream_allocation`), the `StructuredObject` surface
+  (`children`, `open_child`, `attributes`) and the typed `document()` view.
+- `ole_filesystem`: the same file mounted as `OleFileSystem` and walked to the end: `read_dir`,
+  `open` + read, `metadata` and `PathAttributes` on every path, `name_anomalies`.
+- `property_set`: `oleps::parse` on raw [MS-OLEPS] bytes, projected through
+  `SummaryInformation`, `MsiSummaryInformation`, `DocumentSummaryInformation` and the
+  user-defined properties.
+
+What keeps a parse bounded: `chain.rs`'s visited sets (FAT and mini-FAT chains), the DIFAT
+walk's visited set and length cap plus its refusal of a FAT sector listed twice (`fat.rs`),
+`tree.rs`'s visited set, and `oleps`'s per-section decode budget (`DECODE_BUDGET_FACTOR`). Any
+new structure that can be reached from more than one place needs the same kind of guard.
+
+```bash
+mkdir -p fuzz/corpus/ole_file
+# Seeds: the forensic-testenv OLE samples (tools/fetch.py --crate frnsc-ole), copied from
+# ~/.cache/forensic-testdata; for property_set, their \x05 property set streams.
+cargo +nightly fuzz run ole_file fuzz/corpus/ole_file -- -max_total_time=600 -timeout=10 \
+  -malloc_limit_mb=2048 -rss_limit_mb=2048
+```
+
+Never seed it with a case file: crash inputs carry the seed's bytes.
+
 ## Testing
 
 Unit tests are inline `#[cfg(test)] mod tests` per module, with hand-built byte fixtures.
