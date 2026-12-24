@@ -64,6 +64,10 @@ that content here — this file is for what's specific to `frnsc-ole`.
 - **Zero serde.** Serialization is delegated entirely to `forensic-rs`'s own `ForensicData` /
   `BridgeValue` / `CapabilityValue`, matching every sibling crate in this ecosystem.
 - **No bins.** `examples/` is this ecosystem's substitute for a CLI.
+- **Only build a path down to `tree::MAX_STORAGE_DEPTH`.** A full path repeats every storage
+  name above it, so unbounded depth is quadratic memory and walk time. Deeper entries are
+  reported (`OleFile::too_deep_entries`, `ole.too_deep_count`), never silently dropped, and the
+  whole file is not refused for them.
 - **`FileSystem::metadata()` must never materialize a stream's bytes.** It is called once per
   entry during a directory walk; use `OleFile::stream_allocation` (a lookup in the
   `chain::ChainLengths` computed once at parse) rather than `read_stream`/`follow_chain`, which

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Nested storages no longer cost memory with the square of the file's size.** `OleFile::parse`
+  built the full path of every entry at any depth: a 517 KB file with 4,000 nested storages
+  peaked at about 3 GB, and walking it took minutes. A stream or storage now gets a path only
+  with at most 32 storages above it. Deeper ones are listed by the new
+  `OleFile::too_deep_entries()` and counted in the `ole.too_deep_count` attribute; they stay in
+  `entries()` but cannot be opened by path.
+
 ### Added
 
 - **`OleFileSystem`, implementing `forensic_rs::FileSystem`** — this crate's primary integration
