@@ -7,8 +7,14 @@
 //! guards recursion depth also catches a cyclic or overlapping (non-tree-shaped) child/sibling
 //! graph — a real, well-formed CFBF file never revisits a directory entry, so a revisit is
 //! always corruption or an adversarial re-target.
+//!
+//! A full path repeats the name of every storage above its entry, so without a limit a chain of
+//! nested storages costs memory and time with the square of the file's size.
+//! [`MAX_STORAGE_DEPTH`] is that limit: what lies deeper is walked (and checked) all the same,
+//! but gets no path and is listed in [`Paths::too_deep`].
 
 use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
 
 use forensic_rs::ensure_format;
 use forensic_rs::prelude::*;
@@ -16,12 +22,25 @@ use forensic_rs::prelude::*;
 use crate::consts::NOSTREAM;
 use crate::directory::{DirectoryEntry, ObjectType};
 
+/// The most storages an entry may have above it, the root not counted, and still get a path.
+pub const MAX_STORAGE_DEPTH: usize = 32;
+
+/// What [`build_paths`] resolves a directory into.
+#[derive(Debug, Default)]
+pub struct Paths {
+    /// Full path to index in the directory entries.
+    pub by_path: BTreeMap<String, usize>,
+    /// The streams and storages under more than [`MAX_STORAGE_DEPTH`] storages, by index, in
+    /// directory order.
+    pub too_deep: Vec<usize>,
+}
+
 /// Maps every reachable stream's or storage's full path to its index in `entries`. The root
 /// storage itself is never a key (it has no name of its own within the container); everything
-/// nested under it, streams and storages alike, is. Callers that want streams only should
+/// nested under it down to [`MAX_STORAGE_DEPTH`], streams and storages alike, is. Callers that want streams only should
 /// filter by [`DirectoryEntry::is_stream`] (see [`crate::ole::OleFile::stream_names`]).
-pub fn build_paths(entries: &[DirectoryEntry]) -> ForensicResult<BTreeMap<String, usize>> {
-    let mut paths = BTreeMap::new();
+pub fn build_paths(entries: &[DirectoryEntry]) -> ForensicResult<Paths> {
+    let mut paths = Paths::default();
     if entries.is_empty() {
         return Ok(paths);
     }
@@ -33,10 +52,11 @@ pub fn build_paths(entries: &[DirectoryEntry]) -> ForensicResult<BTreeMap<String
 
     let mut visited = HashSet::new();
     visited.insert(0u32);
-    // (node id to visit, path of the storage that owns it)
-    let mut stack = vec![(entries[0].child_id, String::new())];
+    // (node id to visit, path of the storage that owns it, storages above the node). The path
+    // is shared: a copy for each pending sibling would be quadratic again.
+    let mut stack = vec![(entries[0].child_id, Rc::<str>::from(""), 0usize)];
 
-    while let Some((node, parent_path)) = stack.pop() {
+    while let Some((node, parent_path, depth)) = stack.pop() {
         if node == NOSTREAM {
             continue;
         }
@@ -57,31 +77,45 @@ pub fn build_paths(entries: &[DirectoryEntry]) -> ForensicResult<BTreeMap<String
         }
 
         let entry = &entries[idx];
-        let path = if parent_path.is_empty() {
-            entry.name.clone()
-        } else {
-            format!("{parent_path}/{}", entry.name)
+        stack.push((entry.left_sibling_id, parent_path.clone(), depth));
+        stack.push((entry.right_sibling_id, parent_path.clone(), depth));
+
+        let is_storage = match entry.object_type {
+            ObjectType::Stream => false,
+            ObjectType::Storage => true,
+            _ => continue,
         };
-
-        stack.push((entry.left_sibling_id, parent_path.clone()));
-        stack.push((entry.right_sibling_id, parent_path));
-
-        match entry.object_type {
-            ObjectType::Stream => {
-                paths.insert(path, idx);
+        // Too deep: nothing is built, but a storage's children are still walked.
+        let path = (depth <= MAX_STORAGE_DEPTH).then(|| join(&parent_path, &entry.name));
+        if is_storage {
+            // Storages get a path entry too (so they can be enumerated and opened as
+            // zero-length "directory" children), *and* their own children are still
+            // walked, keyed under this storage's path as the new parent.
+            let below = Rc::from(path.as_deref().unwrap_or_default());
+            stack.push((entry.child_id, below, depth + 1));
+        }
+        match path {
+            Some(path) => {
+                paths.by_path.insert(path, idx);
             }
-            ObjectType::Storage => {
-                // Storages get a path entry too (so they can be enumerated and opened as
-                // zero-length "directory" children), *and* their own children are still
-                // walked, keyed under this storage's path as the new parent.
-                stack.push((entry.child_id, path.clone()));
-                paths.insert(path, idx);
-            }
-            _ => {}
+            None => paths.too_deep.push(idx),
         }
     }
 
+    paths.too_deep.sort_unstable();
     Ok(paths)
+}
+
+/// `parent/name`, or `name` in the root, with no spare capacity.
+fn join(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        return name.to_owned();
+    }
+    let mut path = String::with_capacity(parent.len() + 1 + name.len());
+    path.push_str(parent);
+    path.push('/');
+    path.push_str(name);
+    path
 }
 
 #[cfg(test)]
@@ -120,7 +154,7 @@ mod tests {
             entry("Stream", ObjectType::Stream, NOSTREAM, NOSTREAM, NOSTREAM),
         ];
         let paths = build_paths(&entries).unwrap();
-        assert_eq!(paths.get("Storage/Stream"), Some(&2));
+        assert_eq!(paths.by_path.get("Storage/Stream"), Some(&2));
     }
 
     #[test]
@@ -132,8 +166,8 @@ mod tests {
             entry("Stream", ObjectType::Stream, NOSTREAM, NOSTREAM, NOSTREAM),
         ];
         let paths = build_paths(&entries).unwrap();
-        assert_eq!(paths.get("Storage"), Some(&1));
-        assert_eq!(paths.get("Storage/Stream"), Some(&2));
+        assert_eq!(paths.by_path.get("Storage"), Some(&1));
+        assert_eq!(paths.by_path.get("Storage/Stream"), Some(&2));
     }
 
     #[test]
@@ -155,6 +189,34 @@ mod tests {
             99,
         )];
         assert!(build_paths(&entries).is_err());
+    }
+
+    #[test]
+    fn a_cycle_below_the_depth_cap_is_still_rejected() {
+        // 40 storages nested in each other, the last pointing back at the one above it.
+        let mut entries = vec![entry(
+            "Root Entry",
+            ObjectType::RootStorage,
+            NOSTREAM,
+            NOSTREAM,
+            1,
+        )];
+        for id in 1..=40 {
+            let child = if id < 40 { id + 1 } else { 39 };
+            entries.push(entry("s", ObjectType::Storage, NOSTREAM, NOSTREAM, child));
+        }
+        assert!(build_paths(&entries).is_err());
+    }
+
+    #[test]
+    fn a_path_takes_no_more_memory_than_its_text() {
+        let entries = vec![
+            entry("Root Entry", ObjectType::RootStorage, NOSTREAM, NOSTREAM, 1),
+            entry("Storage", ObjectType::Storage, NOSTREAM, NOSTREAM, 2),
+            entry("Stream", ObjectType::Stream, NOSTREAM, NOSTREAM, NOSTREAM),
+        ];
+        let paths = build_paths(&entries).unwrap();
+        assert!(paths.by_path.keys().all(|p| p.capacity() == p.len()));
     }
 
     #[test]
@@ -183,6 +245,6 @@ mod tests {
             ));
         }
         let paths = build_paths(&entries).unwrap();
-        assert_eq!(paths.len(), count);
+        assert_eq!(paths.by_path.len(), count);
     }
 }

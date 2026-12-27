@@ -28,6 +28,7 @@ fuzz_target!(|data: &[u8]| {
         let _ = entry.clsid_string();
     }
     let _ = ole.unallocated_entries().count();
+    let _ = ole.too_deep_entries().count();
 
     let paths: Vec<String> = ole.paths().map(|(p, _)| p.to_string()).collect();
     assert!(paths.len() < MAX_PATHS, "more paths than directory entries");

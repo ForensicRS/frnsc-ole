@@ -36,6 +36,8 @@ pub struct OleFile {
     /// Every reachable stream's *and* storage's full path, keyed to its index in `entries`.
     /// See [`tree::build_paths`].
     paths: BTreeMap<String, usize>,
+    /// The entries with no path because they are nested too deeply. See [`tree::Paths`].
+    too_deep: Vec<usize>,
     /// The typed document view, built lazily on first access via [`Self::document`] and cached
     /// from then on. `OnceLock` rather than eager construction in [`Self::parse`] so a caller
     /// that only wants raw streams never pays for property-set/format decoding it doesn't use.
@@ -74,7 +76,7 @@ impl OleFile {
             Vec::new()
         };
         let mini_fat = minifat::build_mini_fat(&data, &fat_table, &header)?;
-        let paths = tree::build_paths(&entries)?;
+        let tree::Paths { by_path, too_deep } = tree::build_paths(&entries)?;
 
         Ok(Self {
             data,
@@ -85,7 +87,8 @@ impl OleFile {
             mini_fat,
             mini_stream,
             entries,
-            paths,
+            paths: by_path,
+            too_deep,
             document: OnceLock::new(),
         })
     }
@@ -202,6 +205,15 @@ impl OleFile {
             .iter()
             .enumerate()
             .filter(|(_, e)| matches!(e.object_type, ObjectType::Unallocated) && !e.name.is_empty())
+    }
+
+    /// The streams and storages with more than 32 storages above them, in directory order. They
+    /// have no path (see [`Self::paths`]) because paths repeat every name above, which a
+    /// crafted file turns into memory with the square of its size. Each is still in
+    /// [`Self::entries`]; its content cannot be read by path. A storage at the limit looks empty
+    /// when its children are here.
+    pub fn too_deep_entries(&self) -> impl Iterator<Item = (usize, &DirectoryEntry)> {
+        self.too_deep.iter().map(|&idx| (idx, &self.entries[idx]))
     }
 
     /// Reads a stream's bytes by its full path, resolved through the regular FAT or the
@@ -455,6 +467,12 @@ impl StructuredObject for OleFile {
             Text::Borrowed("ole.directory_entry_count"),
             Field::U64(self.entries.len() as u64),
         );
+        if !self.too_deep.is_empty() {
+            attrs.insert(
+                Text::Borrowed("ole.too_deep_count"),
+                Field::U64(self.too_deep.len() as u64),
+            );
+        }
         attrs.insert(
             Text::Borrowed("ole.stream_count"),
             Field::U64(self.stream_count() as u64),
@@ -648,7 +666,7 @@ pub(crate) mod tests_support {
     /// `filesystem::tests`, ...), all of which need this exact same private-field construction
     /// and none of which can do it themselves from outside the `ole` module.
     pub(crate) fn build_from_entries(entries: Vec<DirectoryEntry>) -> OleFile {
-        let paths = tree::build_paths(&entries).unwrap();
+        let tree::Paths { by_path, too_deep } = tree::build_paths(&entries).unwrap();
         OleFile {
             data: vec![0u8; 4096],
             header: Header {
@@ -668,7 +686,8 @@ pub(crate) mod tests_support {
             mini_fat_lengths: ChainLengths::new(&[]),
             mini_stream: Vec::new(),
             entries,
-            paths,
+            paths: by_path,
+            too_deep,
             document: OnceLock::new(),
         }
     }
@@ -951,7 +970,63 @@ mod tests {
         assert_eq!(found, vec![(1, "DeletedStream")]);
     }
 
-    fn test_ole_file(entries: Vec<DirectoryEntry>, paths: BTreeMap<String, usize>) -> OleFile {
+    /// Root, then `depth` storages named "s" nested in each other (ids `1..=depth`), with
+    /// `inner` (id `depth + 1`) inside the deepest.
+    fn nested(depth: u32, inner: DirectoryEntry) -> Vec<DirectoryEntry> {
+        let mut entries = vec![test_entry(
+            "Root Entry",
+            ObjectType::RootStorage,
+            u32::MAX,
+            u32::MAX,
+            1,
+        )];
+        entries.extend(
+            (1..=depth).map(|id| test_entry("s", ObjectType::Storage, u32::MAX, u32::MAX, id + 1)),
+        );
+        entries.push(inner);
+        entries
+    }
+
+    fn leaf(name: &str) -> DirectoryEntry {
+        test_entry(name, ObjectType::Stream, u32::MAX, u32::MAX, u32::MAX)
+    }
+
+    fn too_deep_ids(ole: &OleFile) -> Vec<usize> {
+        ole.too_deep_entries().map(|(idx, _)| idx).collect()
+    }
+
+    #[test]
+    fn an_entry_with_32_storages_above_it_still_has_a_path() {
+        let ole = tests_support::build_from_entries(nested(32, leaf("leaf")));
+        let path = format!("{}leaf", "s/".repeat(32));
+        assert_eq!(ole.stream_names().collect::<Vec<_>>(), vec![path.as_str()]);
+        assert_eq!(too_deep_ids(&ole), Vec::<usize>::new());
+        assert!(
+            !ole.attributes()
+                .contains_key(&Text::Borrowed("ole.too_deep_count"))
+        );
+    }
+
+    #[test]
+    fn an_entry_with_33_storages_above_it_is_reported_instead_of_addressed() {
+        let ole = tests_support::build_from_entries(nested(33, leaf("leaf")));
+        assert_eq!(ole.stream_names().count(), 0);
+        assert_eq!(ole.storage_count(), 33);
+        assert_eq!(too_deep_ids(&ole), vec![34]);
+        assert!(matches!(
+            ole.attributes().get(&Text::Borrowed("ole.too_deep_count")),
+            Some(Field::U64(1))
+        ));
+    }
+
+    #[test]
+    fn a_whole_subtree_below_the_cap_is_reported_in_directory_order() {
+        let ole = tests_support::build_from_entries(nested(40, leaf("leaf")));
+        assert_eq!(ole.storage_count(), 33);
+        assert_eq!(too_deep_ids(&ole), (34..=41).collect::<Vec<_>>());
+    }
+
+    fn test_ole_file(entries: Vec<DirectoryEntry>, paths: tree::Paths) -> OleFile {
         OleFile {
             data: vec![0u8; 4096],
             header: test_header(),
@@ -961,7 +1036,8 @@ mod tests {
             mini_fat_lengths: ChainLengths::new(&[]),
             mini_stream: Vec::new(),
             entries,
-            paths,
+            paths: paths.by_path,
+            too_deep: paths.too_deep,
             document: OnceLock::new(),
         }
     }
